@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { api, idempotencyKey, notify } from "../api.js";
 import {
   fields,
@@ -12,7 +12,6 @@ import {
   enumLabels,
 } from "../domain.js";
 import {
-  caretAfterDigits,
   formatThousandDots,
   isCurrencyField,
   parseDigits,
@@ -58,47 +57,52 @@ export function orderFormFields(entries) {
 }
 
 function CurrencyInput({ name, initialValue, isRequired, min, max }) {
-  const [digits, setDigits] = useState(() => typedDigits(parseDigits(initialValue)));
-  const inputRef = useRef(null);
-  // Digits left of the caret after the last edit; the caret is put back after
-  // the same digit once the dots are re-inserted, wherever the user typed.
-  const caretDigits = useRef(null);
-  const [edit, setEdit] = useState(0);
+  const [digits, setDigits] = useState(() => typedDigits(parseDigits(initialValue)).slice(0, 15));
+  const [text, setText] = useState(() => formatThousandDots(parseDigits(initialValue)));
+  const [focused, setFocused] = useState(false);
+  const formatted = formatThousandDots(digits);
   const words = vndToVietnameseWords(digits);
 
-  useLayoutEffect(() => {
-    const input = inputRef.current;
-    if (caretDigits.current === null || !input || document.activeElement !== input) return;
-    const position = caretAfterDigits(input.value, caretDigits.current);
-    input.setSelectionRange(position, position);
-    caretDigits.current = null;
-  }, [digits, edit]);
+  function syncInput(target, raw) {
+    // Giữ nguyên chuỗi người dùng đang gõ khi focus (không chèn dấu chấm hay dời
+    // vị trí con trỏ giữa lúc bộ gõ tiếng Việt IME đang composition gây lặp ký tự).
+    setText(raw);
+    const nextDigits = typedDigits(raw).slice(0, 15);
+    setDigits(nextDigits);
+    if (isRequired && raw.trim() && !nextDigits) {
+      target.setCustomValidity("Vui lòng nhập số tiền hợp lệ bằng chữ số.");
+    } else {
+      target.setCustomValidity("");
+    }
+  }
 
-  function handleChange(e) {
-    const { value, selectionStart } = e.target;
-    // Never re-parse the dotted display as a decimal number.
-    const next = typedDigits(value);
-    if (next.length > 15) return;
-    const allDigits = value.replace(/\D+/g, "");
-    const leadingZeros = allDigits.length - next.length;
-    const digitsBefore = value.slice(0, selectionStart ?? value.length).replace(/\D+/g, "").length;
-    caretDigits.current = digitsBefore - Math.min(leadingZeros, digitsBefore);
-    setDigits(next);
-    setEdit((n) => n + 1);
+  function handleFocus() {
+    setFocused(true);
+    setText(digits);
+  }
+
+  function handleBlur(e) {
+    const nextDigits = typedDigits(e.currentTarget.value).slice(0, 15);
+    setFocused(false);
+    setDigits(nextDigits);
+    setText(formatThousandDots(nextDigits));
+    e.currentTarget.setCustomValidity("");
   }
 
   return (
     <div className="ds-currency-field">
       <div className="ds-currency-input-wrap">
         <input
-          ref={inputRef}
           type="text"
           inputMode="numeric"
           autoComplete="off"
           required={isRequired}
-          value={formatThousandDots(digits)}
-          onChange={handleChange}
-          placeholder="Nhập số tiền (ví dụ: 15.000.000)"
+          value={focused ? text : formatted}
+          onFocus={handleFocus}
+          onChange={(e) => syncInput(e.currentTarget, e.currentTarget.value)}
+          onCompositionEnd={(e) => syncInput(e.currentTarget, e.currentTarget.value)}
+          onBlur={handleBlur}
+          placeholder="Nhập số tiền (ví dụ: 1500000)"
           aria-describedby={words ? `words-${name}` : undefined}
         />
         <span className="ds-currency-suffix" aria-hidden="true">
@@ -108,7 +112,15 @@ function CurrencyInput({ name, initialValue, isRequired, min, max }) {
       <input type="hidden" name={name} value={digits} />
       {words ? (
         <small id={`words-${name}`} className="ds-currency-helper">
-          Bằng chữ: <strong>{words}</strong>
+          {focused ? (
+            <>
+              Số tiền: <strong>{formatted} ₫</strong> · Bằng chữ: <strong>{words}</strong>
+            </>
+          ) : (
+            <>
+              Bằng chữ: <strong>{words}</strong>
+            </>
+          )}
         </small>
       ) : (
         (min != null || max != null) && (
@@ -270,7 +282,7 @@ function FormFieldControl({
   );
 }
 
-/** `start` ({ type, label, title }) opens a form directly, e.g. from the AI suggestions in search. */
+/** `start` ({ type, label, title, preset }) opens a form directly, e.g. from the AI suggestions or RequestTypeMenu. */
 export default function RequestEditor({ initial, start, onDone, onCancel }) {
   const [type, setType] = useState(initial?.type_code || start?.type || ""),
     [record, setRecord] = useState(initial),
@@ -287,9 +299,11 @@ export default function RequestEditor({ initial, start, onDone, onCancel }) {
   // render as text boxes that a select then replaces (losing typed input).
   const [optionsState, setOptionsState] = useState({ type: null, fields: {} });
   const fieldOptions = optionsState.type === type ? optionsState.fields : null;
-  const [selectedAppCode, setSelectedAppCode] = useState(initial?.payload?.app_code || "");
+  const [selectedAppCode, setSelectedAppCode] = useState(
+    initial?.payload?.app_code || start?.preset?.app_code || "",
+  );
   const [groups, setGroups] = useState([]);
-  const [preset, setPreset] = useState({});
+  const [preset, setPreset] = useState(() => start?.preset || {});
   const [evidenceNames, setEvidenceNames] = useState({});
   const formRef = useRef(null);
   const formElementRef = useRef(null);

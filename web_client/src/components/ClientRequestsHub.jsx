@@ -1,8 +1,11 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { api } from "../api.js";
 import { ApiBaseContext, WORKSPACE_API } from "../apiBase.js";
-import { date } from "../domain.js";
+import { date, errorText } from "../domain.js";
 import { usePermission } from "../hooks/usePermission.jsx";
+import { NewTypeDialog } from "./AiNewType.jsx";
 import ClientRequests from "./ClientRequests.jsx";
+import RequestTypeMenu from "./RequestTypeMenu.jsx";
 import {
   CardGridSkeleton,
   EmptyState,
@@ -36,119 +39,137 @@ const QUEUE_ROLES = {
   ACCEPTOR: "acceptance",
 };
 
-/** Request templates with their lifecycle, SLA, steps and linked integrations.
- * A template whose integration is switched off by the admin cannot be used. */
+/** Grouped request catalog powered by RequestTypeMenu; picking a type opens Step 2 directly. */
 function CatalogTab({ onNew }) {
-  const catalog = useResource(`${WORKSPACE_API}/request-catalog`);
-  const reloadCatalog = catalog.reload;
-  useEffect(() => {
-    reloadCatalog();
-    const timer = setInterval(reloadCatalog, 15000);
-    return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reload is recreated each render
-  }, []);
   const { canCreate } = usePermission("requests_workflows");
-  const [query, setQuery] = useState("");
-  const [lifecycle, setLifecycle] = useState("ALL");
-  const items = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return (catalog.data?.items || []).filter(
-      (t) =>
-        (lifecycle === "ALL" || t.category_code === lifecycle) &&
-        (!q ||
-          t.name.toLowerCase().includes(q) ||
-          (t.request_type || "").toLowerCase().includes(q)),
-    );
-  }, [catalog.data, query, lifecycle]);
+  const [menu, setMenu] = useState([]);
+  const [groups, setGroups] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [circuitBreaker, setCircuitBreaker] = useState(null);
+  const [newTypeText, setNewTypeText] = useState("");
+  const [catalogVersion, setCatalogVersion] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    api("/api/v1/meta/request-type-forms")
+      .then((result) => {
+        if (!active) return;
+        const items = result.items || [];
+        const names = Object.fromEntries(items.map((item) => [item.code, item.name]));
+        const choices =
+          result.approval_menu?.map((item) => ({ ...item, name: names[item.code] })) ||
+          items.map((item) => ({
+            group: "Biểu mẫu đang hoạt động",
+            label: item.name || item.code,
+            code: item.code,
+            lifecycle: item.lifecycle,
+            description: "Quy trình được công bố",
+            available: true,
+          }));
+        setMenu(choices);
+        setGroups(result.groups || []);
+        setError("");
+      })
+      .catch((err) => {
+        if (active) setError(errorText(err));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [catalogVersion]);
+
+  useEffect(() => {
+    let active = true;
+    const fetchCb = () => {
+      fetch("/api/v1/system/api-circuit-breaker-status")
+        .then((r) => r.json())
+        .then((data) => {
+          if (active) setCircuitBreaker(data);
+        })
+        .catch(() => {});
+    };
+    fetchCb();
+    const interval = setInterval(fetchCb, 8000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, []);
+
+  const enrichedMenu = menu.map((m) => {
+    const isBlocked = Boolean(circuitBreaker?.disabled_request_types?.includes(m.code));
+    return {
+      ...m,
+      isBlocked,
+      blockedNotice: isBlocked ? circuitBreaker?.disabled_type_notices?.[m.code] : null,
+    };
+  });
+
+  function openTemplate(choice) {
+    onNew({
+      start: {
+        type: choice.code,
+        label: choice.label,
+        preset: choice.preset,
+      },
+    });
+  }
 
   return (
-    <ResourceState resource={catalog} skeleton={<CardGridSkeleton count={6} />}>
-      <div className="panel client-filter-toolbar" style={{ marginBottom: 16 }}>
-        <div className="client-filter-fields">
-          <label>
-            Tìm mẫu yêu cầu
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Nhập tên biểu mẫu hoặc nhóm nghiệp vụ…"
-            />
-          </label>
-          <label>
-            Phân loại quy trình
-            <select value={lifecycle} onChange={(e) => setLifecycle(e.target.value)}>
-              <option value="ALL">Tất cả phân loại (A, B, C)</option>
-              <option value="A">Loại A — Chỉ phê duyệt</option>
-              <option value="B">Loại B — Phê duyệt & Thực hiện</option>
-              <option value="C">Loại C — Phê duyệt, Thực hiện & Nghiệm thu</option>
-            </select>
-          </label>
-        </div>
-      </div>
-      {items.length === 0 ? (
-        <section className="panel">
-          <EmptyState
-            title="Không tìm thấy biểu mẫu phù hợp"
-            description="Thử nhập từ khóa khác hoặc chọn tất cả phân loại quy trình."
-          />
-        </section>
-      ) : (
-        <div className="request-catalog-grid">
-          {items.map((t) => (
-            <article
-              key={t.code}
-              className={`panel request-catalog-card${t.is_api_enabled ? "" : " is-unavailable"}`}
-            >
-              <div className="section-head">
-                <h3 style={{ margin: 0 }}>{t.name}</h3>
-                <span className={`badge badge-cat-${t.category_code.toLowerCase()}`}>
-                  Loại {t.category_code}
-                </span>
-              </div>
-              <p className="muted" style={{ margin: "4px 0" }}>
-                {t.request_type} · Cam kết SLA:{" "}
-                {t.sla_hours ? `${t.sla_hours} giờ` : "Theo quy chế"}
-              </p>
-              <ol className="request-catalog-steps">
-                {t.workflow_steps.map((s) => (
-                  <li key={s.step}>
-                    <strong>{s.name}</strong>{" "}
-                    <small className="muted">({s.actor})</small>
-                  </li>
-                ))}
-              </ol>
-              {t.linked_apis.length > 0 && (
-                <p className="muted" style={{ fontSize: 12 }}>
-                  Hệ thống tích hợp:{" "}
-                  {t.linked_apis
-                    .map(
-                      (a) =>
-                        `${a.source_system}${a.is_enabled ? "" : " (đang tạm ngắt)"}`,
-                    )
-                    .join(", ")}
-                </p>
-              )}
-              {!t.is_api_enabled && (
-                <p className="request-catalog-warning" role="alert">
-                  {t.unavailable_notice}
-                </p>
-              )}
-              {canCreate && (
-                <button
-                  type="button"
-                  className="primary"
-                  disabled={!t.is_api_enabled}
-                  title={t.is_api_enabled ? undefined : t.unavailable_notice}
-                  onClick={() => onNew({ type_code: t.code })}
-                >
-                  Tạo yêu cầu →
-                </button>
-              )}
-            </article>
-          ))}
-        </div>
+    <section className="panel">
+      {loading && (
+        <output className="ds-loading" aria-live="polite" aria-busy="true">
+          <span className="sr-only">Đang tải danh mục biểu mẫu và quyền tạo đơn…</span>
+          <CardGridSkeleton count={6} />
+        </output>
       )}
-    </ResourceState>
+      {error && (
+        <p role="alert" className="error">
+          Không tải được danh mục: {error}
+        </p>
+      )}
+      {!loading && !error && (
+        <RequestTypeMenu
+          options={enrichedMenu}
+          groups={groups}
+          disabled={!canCreate}
+          onSelect={openTemplate}
+          onStartType={
+            canCreate
+              ? (suggestion, title) => {
+                  const item = enrichedMenu.find(
+                    (entry) => entry.code === suggestion.code && entry.available,
+                  );
+                  onNew({
+                    start: {
+                      type: suggestion.code,
+                      label: item?.label || suggestion.name,
+                      preset: item?.preset,
+                      title,
+                    },
+                  });
+                }
+              : undefined
+          }
+          onNewType={canCreate ? setNewTypeText : undefined}
+        />
+      )}
+      {newTypeText && (
+        <NewTypeDialog
+          text={newTypeText}
+          onClose={() => setNewTypeText("")}
+          onStart={({ type: code, label, title }) => {
+            setNewTypeText("");
+            setCatalogVersion((value) => value + 1);
+            onNew({ start: { type: code, label, title } });
+          }}
+        />
+      )}
+    </section>
   );
 }
 

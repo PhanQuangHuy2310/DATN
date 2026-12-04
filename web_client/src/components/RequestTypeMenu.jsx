@@ -52,6 +52,7 @@ export default function RequestTypeMenu({
   const aiText = useDebounced(query.trim(), 600).slice(0, 120);
   const ai = useAiTypeSuggestions(aiText, { enabled: Boolean(onStartType) && !disabled });
   const [group, setGroup] = useState("Tất cả");
+  const [lifecycleFilter, setLifecycleFilter] = useState("all");
   const [availability, setAvailability] = useState("all");
   const [levelFilter, setLevelFilter] = useState("all");
   const [expanded, setExpanded] = useState(true);
@@ -78,8 +79,10 @@ export default function RequestTypeMenu({
       const fallback = typeLevels[item.code] || {};
       const appLvl = item.approval_level || fallback.approval_level || 1;
       const riskW = item.risk_weight || fallback.risk_weight || 3;
+      const lifecycle = String(item.lifecycle || "A").toUpperCase();
       return (
         (group === "Tất cả" || (item.group || "Khác") === group) &&
+        (lifecycleFilter === "all" || lifecycle === lifecycleFilter) &&
         (availability === "all" ||
           (availability === "available" ? item.available : !item.available)) &&
         (levelFilter === "all" ||
@@ -91,15 +94,23 @@ export default function RequestTypeMenu({
             .includes(needle))
       );
     });
-  }, [options, query, group, availability, levelFilter]);
+  }, [options, query, group, lifecycleFilter, availability, levelFilter]);
 
   const available = options.filter((item) => item.available).length;
   const describe = (name) => groupInfo.find((g) => g.label === name)?.description || "";
   const showGroupCards =
     group === "Tất cả" &&
     !query.trim() &&
+    lifecycleFilter === "all" &&
     availability === "all" &&
     levelFilter === "all";
+  let resultsHeading = group;
+  if (group === "Tất cả") {
+    resultsHeading =
+      lifecycleFilter !== "all" && !query.trim()
+        ? `Biểu mẫu phân loại ${lifecycleFilter}`
+        : "Kết quả tìm kiếm biểu mẫu";
+  }
 
   return (
     <div className="request-menu" aria-label="Chọn loại yêu cầu">
@@ -126,6 +137,22 @@ export default function RequestTypeMenu({
             placeholder="Nghỉ phép, công tác, phòng họp, xe công vụ, thanh toán, thiết bị…"
             disabled={disabled}
           />
+        </label>
+        <label className="request-menu-availability">
+          <span className="label-text">Phân loại quy trình</span>
+          <select
+            value={lifecycleFilter}
+            disabled={disabled}
+            onChange={(event) => {
+              setLifecycleFilter(event.target.value);
+              setExpanded(true);
+            }}
+          >
+            <option value="all">Tất cả phân loại (A, B, C)</option>
+            <option value="A">Loại A — Chỉ phê duyệt</option>
+            <option value="B">Loại B — Phê duyệt &amp; Thực hiện</option>
+            <option value="C">Loại C — Phê duyệt, Thực hiện &amp; Nghiệm thu</option>
+          </select>
         </label>
         <label className="request-menu-availability">
           <span className="label-text">Số cấp phê duyệt</span>
@@ -162,6 +189,7 @@ export default function RequestTypeMenu({
         </label>
         {(query ||
           group !== "Tất cả" ||
+          lifecycleFilter !== "all" ||
           availability !== "all" ||
           levelFilter !== "all") && (
           <button
@@ -170,6 +198,7 @@ export default function RequestTypeMenu({
             onClick={() => {
               setQuery("");
               setGroup("Tất cả");
+              setLifecycleFilter("all");
               setAvailability("all");
               setLevelFilter("all");
               setExpanded(true);
@@ -248,6 +277,7 @@ export default function RequestTypeMenu({
             onClick={() => {
               setGroup("Tất cả");
               setQuery("");
+              setLifecycleFilter("all");
               setAvailability("all");
               setLevelFilter("all");
             }}
@@ -274,9 +304,7 @@ export default function RequestTypeMenu({
             onClick={() => setExpanded((current) => !current)}
           >
             <span>
-              <strong>
-                {group === "Tất cả" ? "Kết quả tìm kiếm biểu mẫu" : group}
-              </strong>
+              <strong>{resultsHeading}</strong>
               <small>
                 {filtered.length} biểu mẫu phù hợp · Nhấn để{" "}
                 {expanded ? "thu gọn" : "mở danh sách"}

@@ -123,10 +123,20 @@ test("web_client UI/UX audit contracts hold across components", () => {
   assert.match(detail, /user(\?)?\.roles(\?)?\.includes\("AUDITOR"\)/);
   assert.match(detail, /DANGER_WARNINGS/);
 
-  // 4. RequestEditor provides live CurrencyInput and filters ACCESS roles by app
+  // 4. RequestEditor provides live CurrencyInput (IME-safe: format on blur, never setSelectionRange mid-typing) and filters ACCESS roles by app
   assert.match(editor, /function CurrencyInput/);
   assert.match(editor, /vndToVietnameseWords/);
   assert.match(editor, /selectedAppCode/);
+  const currencySection = editor.slice(
+    editor.indexOf("function CurrencyInput"),
+    editor.indexOf("function FormFieldControl"),
+  );
+  assert.match(currencySection, /onCompositionEnd/);
+  assert.match(currencySection, /onBlur/);
+  assert.ok(
+    !currencySection.includes(".setSelectionRange"),
+    "CurrencyInput must not call setSelectionRange mid-keystroke (breaks Vietnamese IME composition)",
+  );
 
   // 5. DelegationSettings confirms before revoking
   assert.match(delegation, /<ConfirmDialog/);

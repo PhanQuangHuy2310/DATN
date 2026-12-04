@@ -1,0 +1,213 @@
+# Render Blueprint for Enterprise Approval System (EAS)
+# Deploy mode: GitHub repository -> Render builds Docker images from repo Dockerfiles.
+# Database: Cloud Supabase (PostgreSQL + Storage). Never commit real secrets here;
+# fill sync: false values in the Render Dashboard Environment Group "eas-datn-secrets".
+# Guide: deploy/RENDER_DEPLOY.md
+
+envVarGroups:
+  - name: eas-datn-secrets
+    envVars:
+      # Cloud Supabase PostgreSQL least-privilege DSNs (Transaction Pooler port 6543, sslmode=require)
+      - key: EAS_API_DATABASE_URL
+        sync: false
+      - key: EAS_WORKER_DATABASE_URL
+        sync: false
+      - key: EAS_MOCK_DATABASE_URL
+        sync: false
+      # Cloud Supabase project URL & server-only secret key (for private Storage bucket)
+      - key: EAS_SUPABASE_URL
+        sync: false
+      - key: EAS_SUPABASE_SECRET_KEY
+        sync: false
+      # Random production secrets (>= 50 chars for Django, >= 32 chars for internal secrets)
+      - key: EAS_DJANGO_SECRET_KEY
+        sync: false
+      - key: INTERNAL_API_SECRET
+        sync: false
+      - key: EAS_WORKER_INTERNAL_SECRET
+        sync: false
+      - key: EAS_MOCK_API_SECRET
+        sync: false
+      # Optional Gemini API key(s) for AI summarization & Gemini Vision OCR fallback
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEYS
+        sync: false
+      # Optional SMTP settings for password reset emails
+      - key: EAS_EMAIL_HOST
+        sync: false
+      - key: EAS_EMAIL_USER
+        sync: false
+      - key: EAS_EMAIL_PASSWORD
+        sync: false
+      - key: EAS_EMAIL_FROM
+        sync: false
+
+services:
+  # 1. Shared Redis-compatible Key Value store (private network only)
+  - type: keyvalue
+    name: eas-datn-redis
+    region: singapore
+    plan: free
+    maxmemoryPolicy: allkeys-lru
+    ipAllowList: []
+
+  # 2. Mock External Systems API (HRM, Assets, Facilities, ITSM, Finance, CRM...)
+  - type: web
+    name: eas-datn-mock
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./api_core/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health/live
+    envVars:
+      - fromGroup: eas-datn-secrets
+      - key: EAS_SERVICE
+        value: mock
+      - key: EAS_ENV
+        value: production
+      - key: EAS_ALLOW_ADMIN_DB
+        value: "false"
+      - key: EAS_SSL_REDIRECT
+        value: "false"
+      - key: EAS_TRUST_PROXY_HEADERS
+        value: "true"
+      - key: DJANGO_ALLOWED_HOSTS
+        value: localhost,127.0.0.1,.onrender.com
+      - key: GUNICORN_WORKERS
+        value: "1"
+      - key: GUNICORN_THREADS
+        value: "4"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: eas-datn-redis
+          property: connectionString
+
+  # 3. FastAPI AI Service (Slim Docker build without 2GB PaddleOCR -> uses Gemini Vision OCR fallback)
+  - type: web
+    name: eas-datn-ai
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./ai_service/Dockerfile
+    dockerContext: ./ai_service
+    healthCheckPath: /health
+    envVars:
+      - fromGroup: eas-datn-secrets
+      - key: ENABLE_PADDLE_OCR
+        value: "false"
+      - key: OCR_USE_GPU
+        value: "false"
+      - key: EAS_ENV
+        value: production
+      - key: AI_UVICORN_WORKERS
+        value: "1"
+      - key: EAS_MOCK_API_URL
+        value: https://eas-datn-mock.onrender.com/mock-api/v1
+      - key: EAS_API_INTERNAL_URL
+        value: https://eas-datn-api.onrender.com
+
+  # 4. Core Django API + embedded least-privilege outbox worker (for Free tier)
+  - type: web
+    name: eas-datn-api
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./api_core/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health/live
+    envVars:
+      - fromGroup: eas-datn-secrets
+      - key: EAS_SERVICE
+        value: api
+      - key: EAS_ENV
+        value: production
+      - key: EAS_RELEASE
+        value: render
+      - key: DJANGO_DEBUG
+        value: "false"
+      - key: EAS_ALLOW_ADMIN_DB
+        value: "false"
+      - key: EAS_SSL_REDIRECT
+        value: "false"
+      - key: EAS_TRUST_PROXY_HEADERS
+        value: "true"
+      - key: DJANGO_ALLOWED_HOSTS
+        value: localhost,127.0.0.1,.onrender.com
+      - key: DJANGO_CSRF_TRUSTED_ORIGINS
+        value: https://eas-datn-client.onrender.com,https://eas-datn-admin.onrender.com,https://eas-datn-api.onrender.com
+      - key: EAS_ADMIN_PORTAL_URL
+        value: https://eas-datn-admin.onrender.com
+      - key: EAS_AI_SERVICE_URL
+        value: https://eas-datn-ai.onrender.com
+      - key: EAS_AI_TIMEOUT_SECONDS
+        value: "25"
+      - key: EAS_MOCK_API_URL
+        value: https://eas-datn-mock.onrender.com/mock-api/v1
+      - key: EAS_MOCK_API_TIMEOUT_SECONDS
+        value: "25"
+      - key: EAS_REQUIRE_ACTIVE_RELEASES
+        value: "true"
+      - key: EAS_REQUIRE_MOCK_SOURCES
+        value: "true"
+      - key: EAS_REQUIRE_STORAGE
+        value: "false"
+      - key: EAS_CLAMAV_HOST
+        value: ""
+      - key: EAS_STORAGE_BUCKET
+        value: eas-private
+      - key: EAS_AI_AUTO_APPROVE_ENABLED
+        value: "true"
+      - key: EAS_AI_ESCALATION_ENABLED
+        value: "true"
+      - key: EAS_RUN_EMBEDDED_WORKER
+        value: "true"
+      - key: GUNICORN_WORKERS
+        value: "1"
+      - key: GUNICORN_THREADS
+        value: "6"
+      - key: LOG_LEVEL
+        value: INFO
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: eas-datn-redis
+          property: connectionString
+
+  # 5. Employee Portal (Nginx SPA + Same-Origin Reverse Proxy to eas-datn-api)
+  - type: web
+    name: eas-datn-client
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./deploy/render/Dockerfile.web_client
+    dockerContext: .
+    healthCheckPath: /
+    envVars:
+      - key: EAS_API_UPSTREAM
+        value: https://eas-datn-api.onrender.com
+      - key: VITE_ADMIN_PORTAL_URL
+        value: https://eas-datn-admin.onrender.com
+      - key: VITE_API_BASE_URL
+        value: ""
+
+  # 6. Admin Portal (Nginx SPA + Same-Origin Reverse Proxy to eas-datn-api)
+  - type: web
+    name: eas-datn-admin
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./deploy/render/Dockerfile.web_admin
+    dockerContext: .
+    healthCheckPath: /
+    envVars:
+      - key: EAS_API_UPSTREAM
+        value: https://eas-datn-api.onrender.com
+      - key: VITE_CLIENT_PORTAL_URL
+        value: https://eas-datn-client.onrender.com
+      - key: VITE_API_BASE_URL
+        value: ""

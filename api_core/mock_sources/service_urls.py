@@ -1,10 +1,12 @@
 """URLconf of the Mock Systems service (EAS_SERVICE=mock)."""
 
+from django.http import JsonResponse
 from django.urls import path
 
 from . import api
 
 urlpatterns = [
+    path("health/live", lambda _: JsonResponse({"status": "ok"})),
     path("mock-api/v1/health", api.health),
     path("mock-api/v1/hr/departments", api.hr_departments),
     path("mock-api/v1/hr/employees", api.hr_employees),

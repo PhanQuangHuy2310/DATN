@@ -50,9 +50,12 @@ def sniff_allowed_mime(data: bytes) -> str:
 def scan_with_clamav(data: bytes) -> None:
     if b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE" in data or b"Eicar-Test-Signature" in data:
         raise StorageError("MALWARE_DETECTED")
+    host = (getattr(settings, "EAS_CLAMAV_HOST", "") or "").strip()
+    if not host and not getattr(settings, "EAS_REQUIRE_STORAGE", True):
+        return
     try:
         with socket.create_connection(
-            (settings.EAS_CLAMAV_HOST, settings.EAS_CLAMAV_PORT), timeout=10
+            (host, settings.EAS_CLAMAV_PORT), timeout=10
         ) as scanner:
             scanner.settimeout(30)
             scanner.sendall(b"zINSTREAM\0")

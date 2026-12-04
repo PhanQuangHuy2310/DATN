@@ -1029,7 +1029,12 @@ function renderWorkspaceContent({
   if (editor) {
     return (
       <RequestEditor
-        key={editor.id || (editor.start ? `start:${editor.start.type}:${editor.start.title}` : "new")}
+        key={
+          editor.id ||
+          (editor.start
+            ? `start:${editor.start.type}:${editor.start.label || ""}:${editor.start.title || ""}`
+            : "new")
+        }
         initial={editor.id ? editor : undefined}
         start={editor.id ? undefined : editor.start}
         onCancel={() => setEditor(null)}

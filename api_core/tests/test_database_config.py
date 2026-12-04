@@ -61,3 +61,66 @@ class RedisUrlTests(SimpleTestCase):
             Path(__file__).resolve().parents[2] / "docker-compose.yml"
         ).read_text(encoding="utf-8")
         self.assertIn('"127.0.0.1:${EAS_REDIS_HOST_PORT:-6380}:6379"', compose)
+
+
+class CloudSupabaseFallbackTests(SimpleTestCase):
+    def test_switches_to_cloud_when_local_unreachable(self):
+        from unittest.mock import patch
+
+        from project_env import apply_cloud_fallback_if_needed
+
+        env = {
+            "EAS_ENV": "development",
+            "DATABASE_URL": "postgresql://eas_backend_login:local@127.0.0.1:55322/postgres?sslmode=disable",
+            "EAS_API_DATABASE_URL": "postgresql://eas_backend_login:local@127.0.0.1:55322/postgres?sslmode=disable",
+            "EAS_API_DATABASE_URL_FALLBACK": "postgresql://eas_backend_login.ref:cloud@aws-0.pooler.supabase.com:6543/postgres?sslmode=require",
+            "EAS_SUPABASE_URL": "http://127.0.0.1:55321",
+            "EAS_SUPABASE_URL_FALLBACK": "https://ref.supabase.co",
+        }
+        with patch("project_env._tcp_reachable", return_value=False):
+            switched = apply_cloud_fallback_if_needed(env, fallback_file=Path("/nonexistent"))
+        self.assertTrue(switched)
+        self.assertEqual(env["DATABASE_URL"], env["EAS_API_DATABASE_URL_FALLBACK"])
+        self.assertEqual(env["SUPABASE_URL"], "https://ref.supabase.co")
+        self.assertEqual(env["EAS_ACTIVE_DB_SOURCE"], "cloud_fallback")
+
+    def test_preserves_worker_role_on_fallback(self):
+        from unittest.mock import patch
+
+        from project_env import apply_cloud_fallback_if_needed
+
+        worker_local = "postgresql://eas_worker_login:local@127.0.0.1:55322/postgres?sslmode=disable"
+        worker_cloud = "postgresql://eas_worker_login.ref:cloud@aws-0.pooler.supabase.com:6543/postgres?sslmode=require"
+        env = {
+            "EAS_ENV": "development",
+            "DATABASE_URL": worker_local,
+            "EAS_WORKER_DATABASE_URL": worker_local,
+            "EAS_WORKER_DATABASE_URL_FALLBACK": worker_cloud,
+            "EAS_API_DATABASE_URL_FALLBACK": "postgresql://eas_backend_login.ref:cloud@aws-0.pooler.supabase.com:6543/postgres?sslmode=require",
+        }
+        with patch("project_env._tcp_reachable", return_value=False):
+            switched = apply_cloud_fallback_if_needed(env, fallback_file=Path("/nonexistent"))
+        self.assertTrue(switched)
+        self.assertEqual(env["DATABASE_URL"], worker_cloud)
+
+    def test_skips_fallback_when_local_reachable_or_cloud_primary(self):
+        from unittest.mock import patch
+
+        from project_env import apply_cloud_fallback_if_needed
+
+        local_env = {
+            "EAS_ENV": "development",
+            "DATABASE_URL": "postgresql://eas_backend_login:local@127.0.0.1:55322/postgres?sslmode=disable",
+            "EAS_API_DATABASE_URL_FALLBACK": "postgresql://eas_backend_login.ref:cloud@aws-0.pooler.supabase.com:6543/postgres?sslmode=require",
+        }
+        with patch("project_env._tcp_reachable", return_value=True):
+            self.assertFalse(apply_cloud_fallback_if_needed(local_env, fallback_file=Path("/nonexistent")))
+        self.assertEqual(local_env["EAS_ACTIVE_DB_SOURCE"], "local")
+
+        cloud_env = {
+            "EAS_ENV": "production",
+            "DATABASE_URL": "postgresql://eas_backend_login.ref:cloud@aws-0.pooler.supabase.com:6543/postgres?sslmode=require",
+        }
+        with patch("project_env._tcp_reachable") as probe:
+            self.assertFalse(apply_cloud_fallback_if_needed(cloud_env, fallback_file=Path("/nonexistent")))
+            probe.assert_not_called()

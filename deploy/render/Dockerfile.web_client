@@ -1,0 +1,23 @@
+FROM node:22-alpine AS build
+WORKDIR /app
+ARG VITE_ADMIN_PORTAL_URL=https://eas-admin-portal.onrender.com
+ARG VITE_API_BASE_URL=
+ENV VITE_ADMIN_PORTAL_URL=${VITE_ADMIN_PORTAL_URL} \
+    VITE_API_BASE_URL=${VITE_API_BASE_URL}
+COPY web_client/package*.json ./
+RUN npm ci
+COPY web_client/ ./
+RUN npm run build
+
+FROM nginx:1.31.6-alpine@sha256:df221db836e1754089190208cee7eeda94f233197056426eda74a43ab1abeac2
+RUN apk upgrade --no-cache \
+    && apk del --no-network nginx-module-image-filter libgd fontconfig libexpat \
+    && mkdir -p /etc/nginx/templates /var/cache/nginx /var/run /run \
+    && chown -R nginx:nginx /etc/nginx/conf.d /etc/nginx/templates /var/cache/nginx /var/run /run
+COPY deploy/render/nginx.web_client.conf.template /etc/nginx/templates/default.conf.template
+COPY deploy/render/render-nginx.sh /usr/local/bin/render-nginx.sh
+RUN sed -i 's/\r$//' /usr/local/bin/render-nginx.sh && chmod 755 /usr/local/bin/render-nginx.sh
+COPY --from=build /app/dist /usr/share/nginx/html
+USER nginx
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/render-nginx.sh"]

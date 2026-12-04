@@ -27,6 +27,12 @@ class StorageSecurityTests(SimpleTestCase):
         with self.assertRaisesRegex(StorageError, "MALWARE_SCANNER_UNAVAILABLE"):
             scan_with_clamav(b"unknown")
 
+    @override_settings(EAS_CLAMAV_HOST="", EAS_REQUIRE_STORAGE=False)
+    def test_empty_clamav_host_allowed_only_when_storage_not_required(self):
+        scan_with_clamav(b"%PDF-1.7\nhello")
+        with self.assertRaisesRegex(StorageError, "MALWARE_DETECTED"):
+            scan_with_clamav(b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE")
+
 
 class SupabaseKeyHeaderTests(SimpleTestCase):
     @override_settings(SUPABASE_SECRET_KEY="sb_secret_example_only")

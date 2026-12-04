@@ -29,3 +29,5 @@ plans/
 .vscode/
 .ruff_cache/
 **/*.log
+*.mp4
+*.srt
